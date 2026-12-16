@@ -764,6 +764,9 @@ html, body, #root { max-width: 100%; min-width: 0; overflow-x: clip; }
 .support-chat-starters { display: grid; gap: 7px; width: 100%; margin-top: 8px; }
 .support-chat-starters button { padding: 9px 11px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface-raised); color: var(--text-soft); font: inherit; font-size: .74rem; text-align: left; cursor: pointer; }
 .support-chat-starters button:hover { border-color: var(--blue); color: var(--blue); }
+.support-chat-questions { padding: 8px 16px; border-top: 1px solid var(--border); flex-shrink: 0; }
+.support-chat-question-toggle { border: 0; background: transparent; color: var(--text-soft); font: inherit; font-size: .75rem; font-weight: 600; cursor: pointer; }
+.support-chat-questions .support-chat-starters { max-height: 145px; overflow-y: auto; }
 .support-chat-message { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: start; gap: 7px; max-width: 94%; }
 .support-chat-message > span { display: grid; place-items: center; width: 21px; height: 21px; margin-top: 2px; border-radius: 50%; background: var(--surface-raised); color: var(--muted); font-size: .55rem; font-weight: 700; }
 .support-chat-message-assistant > span { color: var(--blue); }
