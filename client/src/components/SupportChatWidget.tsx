@@ -8,13 +8,19 @@ type Message = { role: 'user' | 'assistant'; content: string; mode?: 'local_mode
 
 const customerStarters = [
   'How do I track a ticket?',
+  'How do I raise a support ticket?',
   'What does my ticket status mean?',
-  'I have an issue and need help',
+  'How do I check my resolution time estimate?',
+  'How do I check my ticket SLA?',
+  'How do I see replies from support?',
 ];
 const itStarters = [
   'Where do I find tickets assigned to me?',
-  'How do I update a ticket for the customer?',
-  'How do I check ticket SLA and priority?',
+  'How do I update ticket status?',
+  'How do I reply to a customer?',
+  'How is ticket priority calculated?',
+  'How do I check ticket SLA?',
+  'How do I reassign a ticket?',
 ];
 
 export function SupportChatWidget() {
@@ -26,6 +32,7 @@ export function SupportChatWidget() {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [showQuestions, setShowQuestions] = useState(true);
   const endRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -37,6 +44,7 @@ export function SupportChatWidget() {
     if (!content || busy) return;
     const nextMessages: Message[] = [...messages, { role: 'user' as const, content }].slice(-12);
     setMessages(nextMessages);
+    setShowQuestions(false);
     setDraft('');
     setBusy(true);
     setError('');
@@ -85,10 +93,14 @@ export function SupportChatWidget() {
         </header>
         <div className="support-chat-privacy"><ShieldCheck size={14} /> Ollama runs locally on the API host; no API key or external AI service is used. Replies use relevant help guidance and your authorized tickets. Don’t share secrets.</div>
         <div className="support-chat-messages" aria-live="polite" aria-relevant="additions text">
-          {!messages.length && <div className="support-chat-welcome"><span><Sparkles size={19} /></span><strong>Hi{user?.name ? `, ${user.name.split(' ')[0]}` : ''}. What can I help with?</strong><p>{isItTeam ? 'I can help you find assigned work, update ticket status, reply to customers, and understand SLA or priority details.' : 'I can explain the portal and look up your tickets. For an issue that needs staff action, I can point you to ticket submission.'}</p><div className="support-chat-starters">{starters.map((starter) => <button key={starter} type="button" onClick={() => void sendMessage(starter)}>{starter}</button>)}</div></div>}
+          {!messages.length && <div className="support-chat-welcome"><span><Sparkles size={19} /></span><strong>Hi{user?.name ? `, ${user.name.split(' ')[0]}` : ''}. What can I help with?</strong><p>{isItTeam ? 'I can help you find assigned work, update ticket status, reply to customers, and understand SLA or priority details.' : 'I can explain the portal and look up your tickets. For an issue that needs staff action, I can point you to ticket submission.'}</p><p>Choose a common question or type your own in English, Hindi or Hinglish.</p></div>}
           {messages.map((message, index) => <div key={`${index}-${message.role}`} className={`support-chat-message support-chat-message-${message.role}`}><span>{message.role === 'assistant' ? <Bot size={15} /> : 'You'}</span><div className="support-chat-message-content">{message.mode === 'retrieval_only' && <small>Ollama unavailable · fallback answer</small>}{message.mode === 'static_data' && <small>Help and ticket records</small>}{message.mode === 'local_model' && <small>Local Ollama model</small>}<p>{message.content}</p></div></div>)}
           {busy && <div className="support-chat-typing"><i /><i /><i /><span>Searching help and your authorized tickets…</span></div>}
           <div ref={endRef} />
+        </div>
+        <div className="support-chat-questions">
+          <button type="button" className="support-chat-question-toggle" aria-expanded={showQuestions} onClick={() => setShowQuestions(value => !value)}>Common questions {showQuestions ? '−' : '+'}</button>
+          {showQuestions && <div className="support-chat-starters">{starters.map(starter => <button key={starter} type="button" disabled={busy} onClick={() => void sendMessage(starter)}>{starter}</button>)}</div>}
         </div>
         {error && <div className="support-chat-error" role="alert">{error}</div>}
         <div className="support-chat-ticket-link"><Link to="/app/tickets/new" onClick={() => setOpen(false)}>{isItTeam ? 'Report an internal issue' : 'Raise a support ticket'} <ExternalLink size={14} /></Link></div>

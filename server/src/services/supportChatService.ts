@@ -17,6 +17,8 @@ type RetrievedTicket = {
 };
 
 const knowledge: KnowledgeItem[] = [
+  { title: 'See support replies', audience: ['customer'], keywords: 'reply replies support message conversation updates customer', body: 'Open My tickets, select your ticket, and read the conversation and timeline for public support replies. If no reply appears, the support team has not posted a public reply yet.', bodyHi: 'My tickets mein apna ticket select karein aur conversation ya timeline mein support ke public replies dekhein. Reply nahi dikhe toh abhi public reply post nahi hua hai.' },
+  { title: 'Customer resolution estimate', audience: ['customer'], keywords: 'estimate resolution time hours days prediction kab tak', body: 'After submitting a ticket, check its estimated resolution time in My tickets or the ticket details. Estimates over 24 hours are displayed in days when available. This is a prediction, not a guaranteed deadline; check the timeline for updates.', bodyHi: 'Ticket submit karne ke baad My tickets ya ticket details mein estimated resolution time dekhein. Estimate 24 ghante se zyada ho toh days mein dikhaya jata hai. Yeh prediction hai, guaranteed deadline nahi. Updates timeline mein dekhein.' },
   { title: 'Raise a customer ticket', audience: ['customer'], keywords: 'new create submit complaint problem raise ticket bana naya customer form', body: 'To raise a support ticket, open Raise a ticket, enter a short subject and a detailed description, then submit it. Customer tickets use the Assistance category. Support staff set priority after review.', bodyHi: 'Naya support ticket banane ke liye Raise a ticket kholen, chhota subject aur problem ki detail likhen, phir submit karein. Customer tickets Assistance category mein jaate hain. Priority support team review ke baad set karti hai.' },
   { title: 'Raise an IT Team issue', audience: ['it_team'], keywords: 'new create submit internal hardware software network access infrastructure raise issue problem', body: 'IT Team members can report an internal hardware, software, network, access, or infrastructure issue from Raise an issue. Include the affected service, impact, and troubleshooting already tried.', bodyHi: 'IT Team issue report karne ke liye Raise an issue kholen. Affected service, kitne users par asar hai, aur pehle ki gayi troubleshooting detail mein likhen.' },
   { title: 'IT Team dashboard and assigned work', audience: ['it_team'], keywords: 'dashboard overview home assigned work queue my work team resources tickets list kaha dekhu', body: 'Your IT Team Overview shows your assigned ticket count, in-progress work, tickets waiting for a customer, and completed work. Open a ticket from My tickets or My assigned work to read its details, SLA clocks, and conversation. The Team resources section links to internal issue reporting and your saved AI estimates.', bodyHi: 'IT Team Overview par aapke assigned tickets, in-progress kaam, customer ke jawab ka intezar kar rahe tickets, aur completed work dikhte hain. My tickets ya My assigned work se ticket kholkar details, SLA clocks aur conversation dekhein. Team resources mein internal issue report karne aur AI estimates ke links hain.' },
@@ -78,10 +80,12 @@ function retrieveKnowledge(query: string, role: 'customer' | 'it_team', topic?: 
     sla: ['Read ticket SLA clocks', 'SLA information'],
     priority: ['Understand priority and model estimates'],
     assignment: ['Ticket assignment and reassignment', 'Find tickets assigned to me'],
-    reply: ['Reply to a customer or add an internal note'],
-    estimate: ['Resolution estimates', 'Understand priority and model estimates'],
+    reply: role === 'customer' ? ['See support replies'] : ['Reply to a customer or add an internal note'],
+    estimate: role === 'customer' ? ['Customer resolution estimate', 'Resolution estimates'] : ['Resolution estimates', 'Understand priority and model estimates'],
     create: [role === 'customer' ? 'Raise a customer ticket' : 'Raise an IT Team issue'],
-    status: ['Follow a ticket', 'Ticket status meanings'],
+    status: role === 'it_team' && /\b(update|change|set|start)\b/i.test(query)
+      ? ['Update ticket status and start work', 'Ticket status meanings']
+      : ['Follow a ticket', 'Ticket status meanings'],
     work: ['IT Team dashboard and assigned work'],
   };
   const titles = topic ? preferred[topic] : undefined;
@@ -196,6 +200,21 @@ function formatStaticTicketAnswer(tickets: RetrievedTicket[], isHindi: boolean, 
   return [intro, ...rows, ending].filter(Boolean).join('\n\n');
 }
 
+function formatTicketDetail(tickets: RetrievedTicket[], topic: string | undefined, isHindi: boolean) {
+  return tickets.map(ticket => {
+    const label = `${ticket.ticketNumber} — ${ticket.subject}`;
+    let detail = '';
+    if (topic === 'priority') detail = `${isHindi ? 'Priority' : 'Priority'}: ${ticket.priority}.`;
+    if (topic === 'assignment') detail = isHindi ? `Assigned to: ${ticket.assigned}.` : `Assigned to: ${ticket.assigned}.`;
+    if (topic === 'estimate') detail = ticket.resolutionHours === undefined
+      ? (isHindi ? 'Abhi resolution estimate available nahi hai.' : 'No resolution estimate is available yet.')
+      : (isHindi ? `Estimated resolution: ${ticket.resolutionHours > 24 ? `${(ticket.resolutionHours / 24).toFixed(1)} days` : `${ticket.resolutionHours} hours`}. Yeh prediction hai, guarantee nahi.`
+        : `Estimated resolution: ${ticket.resolutionHours > 24 ? `${(ticket.resolutionHours / 24).toFixed(1)} days` : `${ticket.resolutionHours} hours`}. This is a prediction, not a guarantee.`);
+    if (topic === 'sla') detail = ticket.sla ? `SLA: ${ticket.sla}.` : (isHindi ? 'SLA information available nahi hai.' : 'SLA information is not available.');
+    return `${label}\n${detail}`;
+  }).join('\n\n');
+}
+
 export async function answerSupportChat(input: { messages: ChatMessage[]; role: 'customer' | 'it_team'; userId: unknown }) {
   const analysis = analyzeChat(input.messages);
   const latestQuestion = input.messages.at(-1)?.content ?? '';
@@ -204,7 +223,7 @@ export async function answerSupportChat(input: { messages: ChatMessage[]; role: 
   const retrievalQuestion = isFollowUp ? [...previousUserQuestions, latestQuestion].join(' ') : latestQuestion;
   const statusQuestion = analysis.statusQuestion;
   const [ticketContext, knowledgeContext] = await Promise.all([
-    retrieveTickets(retrievalQuestion, input.role, input.userId, statusQuestion && !analysis.ticketIds.length, analysis.ticketIds),
+    retrieveTickets(retrievalQuestion, input.role, input.userId, (statusQuestion || analysis.ticketDetailQuestion) && !analysis.ticketIds.length, analysis.ticketIds),
     Promise.resolve(retrieveKnowledge(retrievalQuestion, input.role, analysis.topic)),
   ]);
   const isHindi = analysis.language !== 'english';
@@ -214,8 +233,10 @@ export async function answerSupportChat(input: { messages: ChatMessage[]; role: 
       : (isHindi ? 'Namaste! Main aapke ticket ka status dekhne aur support portal samjhane mein madad kar sakta hoon.' : 'Hi! I can help explain the support portal and look up your ticket status.');
     return { answer, mode: 'static_data' as const };
   }
-  const ticketAnswer = ticketContext.length && (statusQuestion || analysis.ticketIds.length) && !analysis.procedural
-    ? formatStaticTicketAnswer(ticketContext, isHindi, statusQuestion) : '';
+  const ticketAnswer = ticketContext.length && analysis.ticketDetailQuestion
+    ? formatTicketDetail(ticketContext, analysis.topic, isHindi)
+    : ticketContext.length && (statusQuestion || analysis.ticketIds.length) && !analysis.procedural
+      ? formatStaticTicketAnswer(ticketContext, isHindi, statusQuestion) : '';
   const knowledgeAnswer = knowledgeContext.length
     ? `${isHindi ? 'Help guide:' : 'Help guide:'}\n${knowledgeContext.map(({ title, body, bodyHi }) => `${title}\n${isHindi ? bodyHi : body}`).join('\n\n')}`
     : '';
@@ -232,7 +253,7 @@ export async function answerSupportChat(input: { messages: ChatMessage[]; role: 
   if (!ticketContext.length && !knowledgeContext.length && !statusQuestion && !analysis.ticketIds.length) {
     return { answer, mode: 'retrieval_only' as const };
   }
-  if ((statusQuestion || analysis.ticketIds.length) && !ticketContext.length && !analysis.procedural) {
+  if ((statusQuestion || analysis.ticketDetailQuestion || analysis.ticketIds.length) && !ticketContext.length && !analysis.procedural) {
     return {
       answer: isHindi
         ? 'Aapke account mein mujhe koi ticket nahi mila. Agar aapne ticket doosre account se raise kiya hai, us account mein sign in karke poochhein.'

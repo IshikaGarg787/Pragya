@@ -44,5 +44,7 @@ export function analyzeChat(messages: Message[]) {
   const statusQuestion = topic === 'status' && !meaning && !procedural;
   const language = /[\u0900-\u097F]/u.test(latest) ? 'hindi' as const
     : /\b(kya|kaise|mujhe|mera|meri|mere|batao|btao|chahiye|hai|hain|kr|karna|kahan|kaha|kidhar|dikhao|banao|banau|kyu|kyon|uska|uski|iska|iski|aur|toh)\b/i.test(latest) ? 'hinglish' as const : 'english' as const;
-  return { latest, normalized, topic, followUp, ticketIds, statusQuestion, procedural, language };
+  const ticketDetailQuestion = !procedural && ['priority', 'assignment', 'estimate', 'sla'].includes(topic ?? '')
+    && (ticketIds.length > 0 || /\b(my|mera|meri|mere|apna|apne|this|iska|uska)\b/i.test(normalized));
+  return { latest, normalized, topic, followUp, ticketIds, statusQuestion, ticketDetailQuestion, procedural, language };
 }
