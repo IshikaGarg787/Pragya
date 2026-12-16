@@ -1,5 +1,6 @@
 import { env } from '../config/env.js';
 import { TicketModel } from '../models/Ticket.js';
+import { analyzeChat, normalizeChatText } from './supportChatIntent.js';
 
 type ChatMessage = { role: 'user' | 'assistant'; content: string };
 type KnowledgeItem = { title: string; body: string; bodyHi: string; keywords: string; audience: Array<'customer' | 'it_team'> };
@@ -41,7 +42,7 @@ const normalizeTerm = (word: string) => {
   if (word.length > 4 && word.endsWith('s')) return word.slice(0, -1);
   return word;
 };
-const terms = (text: string) => (text.toLocaleLowerCase().match(/[\p{L}\p{N}]{2,}/gu) ?? []).map(normalizeTerm).filter((word) => !stopWords.has(word));
+const terms = (text: string) => (normalizeChatText(text).match(/[\p{L}\p{M}\p{N}]{2,}/gu) ?? []).map(normalizeTerm).filter((word) => !stopWords.has(word));
 
 // A small BM25-style ranker keeps retrieval useful without a hosted model,
 // vector database, API key, or any additional runtime service.
@@ -72,28 +73,40 @@ function redactSensitive(text: string) {
     .replace(/\b(?:\d[ -]*?){13,19}\b/g, '[number redacted]');
 }
 
-function retrieveKnowledge(query: string, role: 'customer' | 'it_team') {
+function retrieveKnowledge(query: string, role: 'customer' | 'it_team', topic?: string) {
+  const preferred: Record<string, string[]> = {
+    sla: ['Read ticket SLA clocks', 'SLA information'],
+    priority: ['Understand priority and model estimates'],
+    assignment: ['Ticket assignment and reassignment', 'Find tickets assigned to me'],
+    reply: ['Reply to a customer or add an internal note'],
+    estimate: ['Resolution estimates', 'Understand priority and model estimates'],
+    create: [role === 'customer' ? 'Raise a customer ticket' : 'Raise an IT Team issue'],
+    status: ['Follow a ticket', 'Ticket status meanings'],
+    work: ['IT Team dashboard and assigned work'],
+  };
+  const titles = topic ? preferred[topic] : undefined;
   return knowledge
     .filter((item) => item.audience.includes(role))
-    .map((item) => ({ item, score: relevance(query, `${item.title} ${item.body} ${item.keywords}`) }))
+    .map((item) => ({ item, score: titles?.includes(item.title)
+      ? 10 - titles.indexOf(item.title)
+      : titles ? 0 : relevance(query, `${item.title} ${item.body} ${item.keywords}`) }))
     .filter(({ score }) => score >= 0.45)
     .sort((a, b) => b.score - a.score)
     .slice(0, 2)
     .map(({ item }) => ({ title: item.title, body: item.body, bodyHi: item.bodyHi }));
 }
 
-const isTicketStatusQuestion = (query: string) => {
-  if (/\b(?:what does|meaning of|means|definition|matlab)\b/i.test(query)) return false;
-  return /\b(?:status|progress|progr\w*|updates?|stage|situation|stithi|sthiti|kahan|kaha|kidhar)\b/i.test(query);
-};
 const isFollowUpQuestion = (query: string) => /^(?:(?:and|also|then|so|why|what about|how about|tell me more|more details|explain that|can you explain|can i|do i|is it|will it|that|this|it|same|aur|phir|fir|toh|uska|uski|uske|iska|iski|iske|isme|usme|ye|yeh|woh|vo|kyu|kyun|kyon|ab|iske baad)\b)/i.test(query.trim())
   || /\b(?:uske baare mein|iske baare mein|aur batao|thoda aur|more about that)\b/i.test(query);
 
-async function retrieveTickets(query: string, role: 'customer' | 'it_team', userId: unknown, includeRecentWhenNoMatch = false) {
+async function retrieveTickets(query: string, role: 'customer' | 'it_team', userId: unknown, includeRecentWhenNoMatch = false, ticketIds: string[] = []) {
   const scope = role === 'customer'
     ? { ownerUserId: userId }
     : { $or: [{ ownerUserId: userId }, { assignedTo: userId }] };
-  const tickets = await TicketModel.find(scope)
+  const filter = ticketIds.length
+    ? { ...scope, ticketNumber: { $in: ticketIds.map(id => new RegExp('^' + id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '$', 'i')) } }
+    : scope;
+  const tickets = await TicketModel.find(filter)
     .select('ticketNumber subject description category priority status assignedTo aiSignals slaSnapshot responses createdAt updatedAt')
     .populate('assignedTo', 'name')
     .sort({ updatedAt: -1 })
@@ -110,7 +123,9 @@ async function retrieveTickets(query: string, role: 'customer' | 'it_team', user
     .sort((a, b) => b.score - a.score || new Date(b.ticket.updatedAt).getTime() - new Date(a.ticket.updatedAt).getTime());
   // A general progress question often has no words in common with its ticket.
   // In that case, use the signed-in user's newest authorized ticket(s).
-  const candidates = ranked.length || !includeRecentWhenNoMatch
+  const candidates = ticketIds.length
+    ? tickets.map((ticket: any) => ({ ticket, score: 0, text: '' }))
+    : ranked.length || !includeRecentWhenNoMatch
     ? ranked
     : tickets.map((ticket: any) => ({ ticket, score: 0, text: '' })).sort((a: any, b: any) => new Date(b.ticket.updatedAt).getTime() - new Date(a.ticket.updatedAt).getTime());
 
@@ -182,25 +197,25 @@ function formatStaticTicketAnswer(tickets: RetrievedTicket[], isHindi: boolean, 
 }
 
 export async function answerSupportChat(input: { messages: ChatMessage[]; role: 'customer' | 'it_team'; userId: unknown }) {
+  const analysis = analyzeChat(input.messages);
   const latestQuestion = input.messages.at(-1)?.content ?? '';
   const previousUserQuestions = input.messages.slice(0, -1).filter((message) => message.role === 'user').slice(-2).map((message) => message.content);
   const isFollowUp = isFollowUpQuestion(latestQuestion);
   const retrievalQuestion = isFollowUp ? [...previousUserQuestions, latestQuestion].join(' ') : latestQuestion;
-  const latestAsksStatusMeaning = /\b(?:what does|meaning of|means|definition|matlab)\b/i.test(latestQuestion);
-  const statusQuestion = isTicketStatusQuestion(latestQuestion)
-    || (isFollowUp && !latestAsksStatusMeaning && previousUserQuestions.some(isTicketStatusQuestion));
+  const statusQuestion = analysis.statusQuestion;
   const [ticketContext, knowledgeContext] = await Promise.all([
-    retrieveTickets(retrievalQuestion, input.role, input.userId, statusQuestion),
-    Promise.resolve(retrieveKnowledge(retrievalQuestion, input.role)),
+    retrieveTickets(retrievalQuestion, input.role, input.userId, statusQuestion && !analysis.ticketIds.length, analysis.ticketIds),
+    Promise.resolve(retrieveKnowledge(retrievalQuestion, input.role, analysis.topic)),
   ]);
-  const isHindi = /[\u0900-\u097F]/u.test(latestQuestion) || /\b(kya|kaise|mujhe|mujh|mera|meri|mere|batao|btao|chahiye|hai|hain|kr|karna|kahan|kaha|kidhar|dikhao|banao|banau|kyu|kyon)\b/i.test(latestQuestion);
+  const isHindi = analysis.language !== 'english';
   if (/^(hi|hello|hey|namaste|namaskar|good morning|good afternoon|good evening|thanks|thank you|shukriya|dhanyavaad)[!.\s]*$/i.test(latestQuestion.trim())) {
     const answer = input.role === 'it_team'
       ? (isHindi ? 'Namaste! Main IT workspace assistant hoon. Aap assigned tickets, status updates, customer replies, priority ya SLA ke baare mein pooch sakte hain.' : 'Hi! I’m your IT workspace assistant. Ask me about assigned tickets, status updates, customer replies, priority, or SLAs.')
       : (isHindi ? 'Namaste! Main aapke ticket ka status dekhne aur support portal samjhane mein madad kar sakta hoon.' : 'Hi! I can help explain the support portal and look up your ticket status.');
     return { answer, mode: 'static_data' as const };
   }
-  const ticketAnswer = ticketContext.length ? formatStaticTicketAnswer(ticketContext, isHindi, statusQuestion) : '';
+  const ticketAnswer = ticketContext.length && (statusQuestion || analysis.ticketIds.length) && !analysis.procedural
+    ? formatStaticTicketAnswer(ticketContext, isHindi, statusQuestion) : '';
   const knowledgeAnswer = knowledgeContext.length
     ? `${isHindi ? 'Help guide:' : 'Help guide:'}\n${knowledgeContext.map(({ title, body, bodyHi }) => `${title}\n${isHindi ? bodyHi : body}`).join('\n\n')}`
     : '';
@@ -212,7 +227,12 @@ export async function answerSupportChat(input: { messages: ChatMessage[]; role: 
       ? 'Mujhe is sawaal ke liye matching help guide ya aapka related ticket nahi mila. Thoda aur detail dein, ya “Raise a support ticket” use karein.'
       : 'I could not find a matching help guide or related ticket. Please add a little detail, or use “Raise a support ticket”.');
   const answer = ticketAnswer || knowledgeAnswer || unmatchedAnswer;
-  if (statusQuestion && !ticketContext.length) {
+  // Without grounded evidence, a local model cannot safely answer product
+  // questions. Return the explicit fallback immediately.
+  if (!ticketContext.length && !knowledgeContext.length && !statusQuestion && !analysis.ticketIds.length) {
+    return { answer, mode: 'retrieval_only' as const };
+  }
+  if ((statusQuestion || analysis.ticketIds.length) && !ticketContext.length && !analysis.procedural) {
     return {
       answer: isHindi
         ? 'Aapke account mein mujhe koi ticket nahi mila. Agar aapne ticket doosre account se raise kiya hai, us account mein sign in karke poochhein.'
@@ -222,8 +242,8 @@ export async function answerSupportChat(input: { messages: ChatMessage[]; role: 
   }
   // Common questions are answered from reviewed static content, avoiding an
   // unnecessary small-model generation and guaranteeing a usable offline path.
-  if ((statusQuestion || knowledgeContext.length || ticketContext.length) && !isFollowUp) {
-    return { answer, mode: 'static_data' as const };
+  if (ticketAnswer || (knowledgeContext.length && (!isFollowUp || analysis.topic))) {
+    return { answer: ticketAnswer || knowledgeAnswer, mode: 'static_data' as const };
   }
 
   const context = [...knowledgeContext.map(({ title, body, bodyHi }) => `[Help guide: ${title}]\n${isHindi ? bodyHi : body}`), ...ticketContext.map((ticket) => ticket.context)]
@@ -263,7 +283,9 @@ export async function answerSupportChat(input: { messages: ChatMessage[]; role: 
     if (response.ok) {
       const payload = await response.json() as { message?: { content?: string | null } };
       const generated = payload.message?.content?.trim();
-      if (generated) return { answer: generated, mode: 'local_model' as const };
+      const compact = (value: string) => normalizeChatText(value).replace(/[^\p{L}\p{M}\p{N}]+/gu, ' ').trim();
+      // Small local models sometimes echo the user's question verbatim.
+      if (generated && compact(generated) !== compact(latestQuestion)) return { answer: generated, mode: 'local_model' as const };
     }
   } catch {
     // Keep support chat usable when Ollama is stopped or the configured model is missing.
